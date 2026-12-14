@@ -27,4 +27,6 @@ jobs:
           WX_CORPID: ${{ secrets.WX_CORPID }}
           WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
+          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
+          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
         run: python sign_ikuuu.py
