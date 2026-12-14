@@ -1,13 +1,22 @@
-from playwright.sync_api import sync_playwright
-import requests
-import os
-import time
-from wxmsg import send_wx
+# -*- coding: utf-8 -*-
+"""
+ikuuu 自动签到（Cookie 版）
 
-# 企业微信配置
-corpid = os.environ.get('WX_CORPID') or ''
-corpsecret = os.environ.get('WX_CORPSECRET') or ''
-agentid = os.environ.get('WX_AGENTID') or ''
+站点登录已启用极验点选验证码，模拟登录（填账号密码 + 点验证按钮）无法通过。
+改为直接使用浏览器 Cookie 调 /user/checkin：
+- 验证码只在登录环节出现，签到接口本身不需要验证码
+- Cookie 从浏览器复制（含 PHPSESSID/uid/email/key/ip/expire_in/session_version）
+- 环境变量 IKUUU_COOKIE：一行一个账号的完整 Cookie
+- 可选：企业微信应用消息推送签到结果（WX_CORPID / WX_CORPSECRET / WX_AGENTID）
+
+Cookie 失效后重新浏览器登录一次，更新 IKUUU_COOKIE 即可。
+"""
+import os
+from urllib.parse import unquote
+
+import requests
+
+CHECKIN_URL = 'https://ikuuu.top/user/checkin'
 
 USER_AGENT = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
@@ -15,16 +24,19 @@ USER_AGENT = (
     'Chrome/120.0.0.0 Safari/537.36'
 )
 
+# 企业微信配置（选填）
+corpid = os.environ.get('WX_CORPID') or ''
+corpsecret = os.environ.get('WX_CORPSECRET') or ''
+agentid = os.environ.get('WX_AGENTID') or ''
+
 
 # ─────────────────────────────
 # 邮箱脱敏
 # ─────────────────────────────
 def mask_email(email):
     """
-    abc123@gmail.com
-    -> a****3@gmail.com
+    abc123@gmail.com -> a****3@gmail.com
     """
-
     if '@' not in email:
         return email
 
@@ -32,157 +44,96 @@ def mask_email(email):
 
     if len(name) <= 1:
         masked = name
-
     elif len(name) == 2:
         masked = name[0] + '*'
-
     else:
-        masked = (
-            name[0]
-            + '*' * (len(name) - 2)
-            + name[-1]
-        )
+        masked = name[0] + '*' * (len(name) - 2) + name[-1]
 
     return f'{masked}@{domain}'
 
 
-# ─────────────────────────────
-# Playwright 登录获取 Cookie
-# ─────────────────────────────
-def playwright_login(email, passwd):
-
-    safe_email = mask_email(email)
-
-    print(f'\n启动浏览器进行登录：{safe_email}')
-
-    with sync_playwright() as p:
-
-        browser = p.chromium.launch(
-            headless=True,
-            args=[
-                '--disable-blink-features=AutomationControlled'
-            ]
-        )
-
-        context = browser.new_context(
-            user_agent=USER_AGENT,
-            viewport={"width": 1280, "height": 800},
-            locale="zh-CN"
-        )
-
-        # 隐藏自动化特征
-        context.add_init_script("""
-            Object.defineProperty(navigator, 'webdriver', {
-                get: () => undefined
-            });
-        """)
-
-        page = context.new_page()
-
-        # 打开登录页
-        page.goto(
-            'https://ikuuu.top/auth/login',
-            wait_until='networkidle'
-        )
-
-        print('填写账号密码...')
-
-        # 输入账号密码
-        page.fill('#email', email)
-        page.fill('#password', passwd)
-
-        print('点击验证按钮...')
-
-        # 点击 “点我开始验证”
-        try:
-
-            page.click('.geetest_btn_click', timeout=5000)
-
-            print('验证按钮点击成功')
-
-        except:
-
-            print('未找到验证按钮，继续登录')
-
-        time.sleep(2)
-
-        print('点击登录按钮...')
-
-        # 点击登录
-        page.click('button[type="submit"]')
-
-        # 等待跳转
-        time.sleep(5)
-
-        print('获取 Cookie...')
-
-        # 获取浏览器 Cookie
-        cookies = context.cookies()
-
-        browser.close()
-
-        return cookies
+def account_name(cookie_str):
+    """从 Cookie 里取 email 字段作为账号名。"""
+    for item in cookie_str.split(';'):
+        if '=' in item:
+            k, v = item.split('=', 1)
+            if k.strip() == 'email':
+                return unquote(v.strip())
+    return '未知账号'
 
 
 # ─────────────────────────────
-# 单账号签到
+# 单账号签到（Cookie 直连，无登录）
 # ─────────────────────────────
-def checkin_one_account(email, passwd):
+def checkin_one(cookie_str):
 
-    safe_email = mask_email(email)
-
-    check_url = 'https://ikuuu.top/user/checkin'
+    name = mask_email(account_name(cookie_str))
 
     header = {
         'origin': 'https://ikuuu.top',
-        'user-agent': USER_AGENT
+        'referer': 'https://ikuuu.top/user',
+        'x-requested-with': 'XMLHttpRequest',
+        'accept': 'application/json, text/javascript, */*; q=0.01',
+        'user-agent': USER_AGENT,
+        'cookie': cookie_str.strip(),
     }
 
     try:
-
-        # 登录获取 Cookie
-        pw_cookies = playwright_login(email, passwd)
-
-        if not pw_cookies:
-            raise Exception('未获取到 Cookie')
-
-        print('创建 requests session...')
-
-        session = requests.session()
-
-        # 导入 Cookie
-        for c in pw_cookies:
-
-            name = c.get('name')
-            value = c.get('value')
-
-            if name and value:
-                session.cookies.set(name, value)
-
-        print('开始签到...')
-
-        # requests 执行签到
-        result = session.post(
-            url=check_url,
+        result = requests.post(
+            url=CHECKIN_URL,
             headers=header,
-            timeout=20
+            timeout=30
         ).json()
 
-        print(result)
+        ret = result.get('ret')
+        msg = result.get('msg', '未知结果')
 
-        content = result.get('msg', '未知结果')
+        if ret == 1:
+            return f'✅ {name} -> {msg}'
 
-        print(content)
+        if ret == 0 and ('签到' in msg):
+            return f'✅ {name} -> {msg}'
 
-        return f'✅ {safe_email} -> {content}'
+        if ('登录' in msg) or ('login' in msg.lower()):
+            return f'❌ {name} -> Cookie 已失效，请重新登录并更新 IKUUU_COOKIE'
+
+        return f'❌ {name} -> {msg}'
+
+    except ValueError:
+        return f'❌ {name} -> 返回非 JSON 内容，接口可能变化或会话失效'
+
+    except requests.RequestException as e:
+        return f'❌ {name} -> 请求异常 {type(e).__name__}: {str(e)}'
+
+
+# ─────────────────────────────
+# 企业微信推送
+# ─────────────────────────────
+def send_wx(content):
+
+    if not (corpid and corpsecret and agentid):
+        return
+
+    try:
+        token = requests.get(
+            url='https://qyapi.weixin.qq.com/cgi-bin/gettoken',
+            params={'corpid': corpid, 'corpsecret': corpsecret},
+            timeout=15
+        ).json().get('access_token')
+
+        requests.post(
+            url=f'https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token={token}',
+            json={
+                'touser': '@all',
+                'msgtype': 'text',
+                'agentid': agentid,
+                'text': {'content': content}
+            },
+            timeout=15
+        )
 
     except Exception as e:
-
-        err = f'❌ {safe_email} -> {str(e)}'
-
-        print(err)
-
-        return err
+        print(f'企业微信推送失败: {e}')
 
 
 # ─────────────────────────────
@@ -190,79 +141,31 @@ def checkin_one_account(email, passwd):
 # ─────────────────────────────
 def handler(event=None, context=None):
 
-    try:
+    cookies_str = os.environ.get('IKUUU_COOKIE', '').strip()
 
-        # 多账号环境变量
-        # 格式：
-        # aaa@qq.com:123456
-        # bbb@qq.com:abcdef
+    if not cookies_str:
+        print('未配置 IKUUU_COOKIE 环境变量')
+        send_wx('[ikuuu] 签到失败：未配置 IKUUU_COOKIE')
+        return '未配置 IKUUU_COOKIE'
 
-        accounts_str = os.environ.get('ACCOUNTS')
+    cookies = [
+        line.strip()
+        for line in cookies_str.splitlines()
+        if line.strip()
+    ]
 
-        if not accounts_str:
-            raise Exception('未配置 ACCOUNTS 环境变量')
+    print(f'共发现 {len(cookies)} 个账号（Cookie 模式，无登录验证码）')
 
-        accounts = []
+    results = [checkin_one(c) for c in cookies]
+    final_msg = '\n'.join(results)
 
-        for line in accounts_str.strip().splitlines():
+    print('\n最终结果：')
+    print(final_msg)
 
-            line = line.strip()
+    send_wx(f'[ikuuu] 签到结果：\n{final_msg}')
 
-            if line and ':' in line:
-
-                email, passwd = line.split(':', 1)
-
-                accounts.append(
-                    (email.strip(), passwd.strip())
-                )
-
-        if not accounts:
-            raise Exception('未读取到账号')
-
-        print(f'\n共发现 {len(accounts)} 个账号')
-
-        all_result = []
-
-        # 逐个账号签到
-        for idx, (email, passwd) in enumerate(accounts, 1):
-
-            print('\n' + '=' * 50)
-            print(f'开始处理第 {idx} 个账号')
-            print('=' * 50)
-
-            result = checkin_one_account(email, passwd)
-
-            all_result.append(result)
-
-        # 汇总结果
-        final_msg = '\n'.join(all_result)
-
-        print('\n最终结果：')
-        print(final_msg)
-
-        # 企业微信通知
-        send_wx(
-            f"[ikuuu] 多账号签到结果：\n{final_msg}",
-            corpid,
-            corpsecret,
-            agentid
-        )
-
-    except Exception as e:
-
-        content = f'签到失败：{str(e)}'
-
-        print(content)
-
-        send_wx(
-            f"[ikuuu] 签到结果：{content}",
-            corpid,
-            corpsecret,
-            agentid
-        )
-
-    return '任务完成'
+    return final_msg
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     handler()
