@@ -1,0 +1,40 @@
+name: Login Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: |
+          pip install playwright
+          playwright install chromium --with-deps
+
+      - name: Run probe (3 attempts)
+        env:
+          IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
+          IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
+        run: |
+          for i in 1 2 3; do
+            echo "===== ATTEMPT $i ====="
+            python login_probe.py probe_out_$i || true
+          done
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-output
+          path: probe_out_*/
+          if-no-files-found: warn
