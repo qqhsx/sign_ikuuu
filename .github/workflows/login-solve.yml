@@ -2,10 +2,16 @@ name: Login Solve
 
 on:
   workflow_dispatch:
+    inputs:
+      attempts:
+        description: "浏览器会话数（每个会话最多 6 轮验证码）"
+        default: "3"
+        type: string
 
 jobs:
   solve:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -21,14 +27,20 @@ jobs:
 
       - name: Install deps
         run: |
-          pip install playwright requests pillow numpy opencv-python onnxruntime scipy
+          pip install playwright requests pillow numpy opencv-python onnxruntime scipy pynacl
           playwright install chromium --with-deps
 
-      - name: Run solver (3 browser sessions)
+      - name: Run solver (过验证登录 → 写回 Cookie → 签到)
         env:
           IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
           IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
-          ATTEMPTS: '3'
+          GH_PAT: ${{ secrets.GH_PAT }}
+          WX_CORPID: ${{ secrets.WX_CORPID }}
+          WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
+          WX_AGENTID: ${{ secrets.WX_AGENTID }}
+          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
+          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
+          ATTEMPTS: ${{ inputs.attempts || '3' }}
           PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
         run: python login_solve.py
 
