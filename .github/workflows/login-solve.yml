@@ -20,7 +20,9 @@ jobs:
           python-version: '3.11'
 
       - name: Install deps
-        run: pip install playwright requests pillow numpy opencv-python onnxruntime scipy
+        run: |
+          pip install playwright requests pillow numpy opencv-python onnxruntime scipy
+          playwright install chromium --with-deps
 
       - name: Run solver (3 browser sessions)
         env:
