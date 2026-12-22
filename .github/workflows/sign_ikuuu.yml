@@ -28,6 +28,16 @@ jobs:
       - name: Install base deps
         run: pip install requests
 
+      # ── 1. 检查当前 Cookie 剩余有效期（决定是否需要提前宽松续期）──
+      - name: 检查 Cookie 剩余有效期
+        id: cookie_ttl
+        env:
+          IKUUU_COOKIE: ${{ secrets.IKUUU_COOKIE }}
+          # Cookie 有效期约 32h；剩余 < 20h 即提前约一天宽松续期，不等到失效当天
+          RENEW_THRESHOLD_HOURS: '20'
+        run: python cookie_ttl_check.py
+
+      # ── 2. Cookie 直连签到（主路径：快、稳、零验证码）──
       - name: 尝试 Cookie 直连签到
         id: cookie_sign
         continue-on-error: true
@@ -40,14 +50,44 @@ jobs:
           SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
         run: python sign_ikuuu.py
 
-      - name: Cookie 失效 → 准备账号过验证登录环境
-        if: steps.cookie_sign.outcome == 'failure' || inputs.force_login
+      # ── 3. 仅在需要登录（提前续期 / 失效兜底）时准备环境 ──
+      - name: 准备账号过验证登录环境
+        if: >-
+          steps.cookie_ttl.outputs.need_renew == 'true'
+          || steps.cookie_sign.outcome == 'failure'
+          || inputs.force_login
         run: |
           git clone --depth 1 https://github.com/LeapYa/geetest-captcha-solver.git
           pip install playwright pillow numpy opencv-python onnxruntime scipy pynacl
           playwright install chromium --with-deps
 
-      - name: 账号过验证登录 → 自动写回 Cookie → 签到
+      # ── 4a. 提前宽松续期：Cookie 仍有效但临近到期，低频单次、失败零代价 ──
+      #        continue-on-error: 验证码没过也不标红、不影响当天签到、不密集重试
+      #        RENEW_ONLY=1: 当天已签到，只写回新 Cookie，不重复推送
+      - name: 提前宽松续期（Cookie 临近到期，仅写回新 Cookie）
+        id: proactive_renew
+        if: >-
+          steps.cookie_sign.outcome == 'success'
+          && steps.cookie_ttl.outputs.need_renew == 'true'
+          && !inputs.force_login
+        continue-on-error: true
+        env:
+          IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
+          IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          WX_CORPID: ${{ secrets.WX_CORPID }}
+          WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
+          WX_AGENTID: ${{ secrets.WX_AGENTID }}
+          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
+          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
+          ATTEMPTS: '2'
+          RENEW_ONLY: '1'
+          PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
+        run: python login_solve.py
+
+      # ── 4b. 失效兜底：Cookie 真的失效才强制登录并签到（最后防线）──
+      - name: Cookie 失效兜底登录 → 自动写回 Cookie → 签到
+        id: fallback_login
         if: steps.cookie_sign.outcome == 'failure' || inputs.force_login
         env:
           IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
@@ -63,7 +103,7 @@ jobs:
         run: python login_solve.py
 
       - name: Upload solve artifacts
-        if: always() && (steps.cookie_sign.outcome == 'failure' || inputs.force_login)
+        if: always() && (steps.cookie_sign.outcome == 'failure' || inputs.force_login || steps.cookie_ttl.outputs.need_renew == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: solve-output
