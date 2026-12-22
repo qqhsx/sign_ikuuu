@@ -18,7 +18,8 @@ jobs:
 
       - name: Install deps
         run: |
-          pip install playwright ddddocr requests pillow
+          pip install playwright requests pillow \
+            "git+https://github.com/LeapYa/geetest-captcha-solver.git"
           playwright install chromium --with-deps
 
       - name: Run solver (3 browser sessions)
