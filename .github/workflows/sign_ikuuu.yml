@@ -58,7 +58,7 @@ jobs:
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
           SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
           SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
-          ATTEMPTS: '5'
+          ATTEMPTS: '3'
           PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
         run: python login_solve.py
 
