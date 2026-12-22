@@ -113,6 +113,24 @@ def solve_challenge(page, round_no):
     except Exception as e:
         log(f'round {round_no}: 点确定失败 {e}')
         return False
+
+    # 提交后抓取极验提示文字（判错/判风险/成功）
+    page.wait_for_timeout(2500)
+    try:
+        tip = page.evaluate('''() => {
+            const sels = ['.geetest_tip', '.geetest_result_content',
+                           '.geetest_err_tips', '.geetest_text_tips',
+                           '.geetest_tip_content'];
+            for (const s of sels) {
+                const e = document.querySelector(s);
+                if (e && e.textContent.trim()) return s + ': ' + e.textContent.trim();
+            }
+            const c = document.querySelector('.geetest_captcha');
+            return '容器类: ' + (c ? c.className : '(none)');
+        }''')
+        log(f'round {round_no}: 提交后状态 -> {str(tip)[:200]}')
+    except Exception as e:
+        log(f'round {round_no}: 状态抓取失败 {e}')
     return True
 
 
@@ -141,31 +159,39 @@ def run_attempt(attempt_no):
 
             ok = False
             for r in range(1, MAX_ROUNDS + 1):
-                # 等挑战面板出现（分段等待，中途补点按钮）
-                shown = False
-                for probe_i in range(3):
+                if r > 1:
+                    # 每轮重来：刷新页面重新填表单，避免面板关闭后卡死
                     try:
-                        page.locator('.geetest_bg').first.wait_for(
-                            state='visible', timeout=8000)
-                        shown = True
-                        break
+                        page.goto('https://ikuuu.top/auth/login',
+                                  wait_until='domcontentloaded', timeout=60000)
+                        page.wait_for_timeout(2000)
+                        page.fill('#email', EMAIL)
+                        page.fill('#password', PWD)
+                    except Exception as e:
+                        log(f'r{r} 重载页面失败: {e}')
+                        continue
+                try:
+                    page.click('.geetest_btn_click', timeout=6000)
+                except Exception:
+                    log(f'r{r}: 验证按钮没找到')
+
+                shown = False
+                try:
+                    page.locator('.geetest_bg').first.wait_for(
+                        state='visible', timeout=10000)
+                    shown = True
+                except Exception:
+                    cls = page.evaluate(
+                        "() => { const e = document.querySelector('.geetest_captcha');"
+                        " return e ? e.className : '(none)'; }")
+                    log(f'r{r}: 面板未出现，容器类: {cls}')
+                    try:
+                        page.screenshot(
+                            path=f'{OUT}/no_panel_a{attempt_no}_r{r}.png')
                     except Exception:
-                        cls = page.evaluate(
-                            "() => { const e = document.querySelector('.geetest_captcha');"
-                            " return e ? e.className : '(none)'; }")
-                        log(f'r{r} probe{probe_i}: 面板未出现，容器类: {cls}')
-                        try:
-                            page.screenshot(
-                                path=f'{OUT}/no_panel_a{attempt_no}_r{r}_{probe_i}.png')
-                        except Exception:
-                            pass
-                        try:
-                            page.click('.geetest_btn_click', timeout=3000)
-                        except Exception:
-                            pass
+                        pass
                 if not shown:
-                    log(f'a{attempt_no}: r{r} 面板始终未出现，结束本轮会话')
-                    break
+                    continue
 
                 try:
                     submitted = solve_challenge(page, r)
@@ -195,12 +221,7 @@ def run_attempt(attempt_no):
                     ok = True
                     break
                 except Exception:
-                    log(f'a{attempt_no} r{r}: 登录未跳转，验证可能被拒，重试')
-                    # 失败后极验一般自动出新题或需要重新点按钮
-                    try:
-                        page.click('.geetest_btn_click', timeout=3000)
-                    except Exception:
-                        pass
+                    log(f'a{attempt_no} r{r}: 登录未跳转，验证可能被拒，下一轮重载重来')
 
             if ok:
                 cookies = ctx.cookies()
