@@ -5,7 +5,7 @@ on:
     inputs:
       attempts:
         description: "浏览器会话数（每个会话最多 6 轮验证码）"
-        default: "5"
+        default: "3"
         type: string
 
 jobs:
@@ -40,7 +40,7 @@ jobs:
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
           SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
           SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
-          ATTEMPTS: ${{ inputs.attempts || '5' }}
+          ATTEMPTS: ${{ inputs.attempts || '3' }}
           PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
         run: python login_solve.py
 
