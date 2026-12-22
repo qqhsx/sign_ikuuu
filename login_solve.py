@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-ikuuu 自动登录（GeeTest 点选验证码 + ddddocr 识别）
+ikuuu 自动登录（GeeTest 点选验证码 + LeapYa/geetest-captcha-solver 求解）
 
 流程：填账号密码 -> 点"点我开始验证" -> 等验证码弹出 ->
-      下载主图和目标字图 -> ddddocr 识别 -> 按顺序点击 -> 提交 ->
+      下载主图/题面图 -> geetest_solver 求解点击坐标 -> 按顺序点击 -> 提交 ->
       成功则点登录 -> 跳转 /user 后导出 Cookie
-非文字点选题（图标题等）自动点刷新换题，最多重试 N 轮。
+word/icon/phrase 三种题型都交给求解库（auto 判型），失败自动刷新换题重试。
 """
 import io
 import json
 import os
 import random
 import sys
-import time
 
-import ddddocr
+import geetest_solver
 import requests
 from PIL import Image
 from playwright.sync_api import sync_playwright
@@ -33,8 +32,7 @@ UA = (
 MAX_ROUNDS = int(os.environ.get('SOLVE_ROUNDS', '6'))
 
 sess = requests.Session()
-ocr = ddddocr.DdddOcr(show_ad=False)
-det = ddddocr.DdddOcr(det=True, show_ad=False)
+solver = geetest_solver.GeetestSolver()
 
 
 def log(m):
@@ -45,6 +43,12 @@ def fetch(url):
     r = sess.get(url, timeout=20)
     r.raise_for_status()
     return r.content
+
+
+def refresh_challenge(page, round_no):
+    log(f'round {round_no}: 刷新换题')
+    page.locator('.geetest_refresh').click()
+    page.wait_for_timeout(2500)
 
 
 def solve_challenge(page, round_no):
@@ -60,106 +64,47 @@ def solve_challenge(page, round_no):
                style.split('url(')[1].rstrip(')').strip('"')
     log(f'round {round_no}: 主图 {main_url[-50:]}')
 
-    if '/word/' not in main_url:
-        log(f'round {round_no}: 非文字点选题（{main_url.split("/")[-2]}），点刷新换题')
-        page.locator('.geetest_refresh').click()
-        page.wait_for_timeout(2500)
-        return False
-
-    # 目标字
-    target_imgs = page.locator('.geetest_ques_tips img')
-    n = target_imgs.count()
-    if n < 2:
-        log(f'round {round_no}: 目标字数量异常 ({n})')
-        page.locator('.geetest_refresh').click()
-        page.wait_for_timeout(2500)
-        return False
-
-    def ocr_char(raw):
-        """识别单个目标字图片，透明底先用 png_fix，不行则白底合成+放大再试"""
-        ch = ocr.classification(raw, png_fix=True)
-        if ch:
-            return ch
-        try:
-            im = Image.open(io.BytesIO(raw))
-            if im.mode in ('RGBA', 'LA', 'P'):
-                im = im.convert('RGBA')
-                bg = Image.new('RGB', im.size, (255, 255, 255))
-                bg.paste(im, mask=im.split()[-1])
-                im = bg
-            im = im.resize((im.width * 3, im.height * 3), Image.LANCZOS)
-            buf = io.BytesIO()
-            im.save(buf, format='PNG')
-            ch = ocr.classification(buf.getvalue())
-        except Exception:
-            pass
-        return ch
-
-    targets = []
-    for i in range(n):
-        src = target_imgs.nth(i).get_attribute('src')
-        targets.append(ocr_char(fetch(src)))
-    log(f'round {round_no}: 目标字 = {targets}')
-    if any(not t for t in targets):
-        log(f'round {round_no}: 有目标字识别为空，刷新换题')
-        page.locator('.geetest_refresh').click()
-        page.wait_for_timeout(2500)
-        return False
-
-    # 主图识别
     main_bytes = fetch(main_url)
     open(f'{OUT}/main_r{round_no}.png', 'wb').write(main_bytes)
+
+    # 题面小图（word/icon 有，phrase 没有）
+    q_loc = page.locator('.geetest_ques_tips img')
+    ques = []
+    for i in range(q_loc.count()):
+        src = q_loc.nth(i).get_attribute('src')
+        if src:
+            ques.append(fetch(src))
+
+    # 求解点击坐标
+    try:
+        if ques:
+            result = solver.classification(main_bytes, ques, captcha_type='auto')
+        else:
+            result = solver.classification(main_bytes)
+    except Exception as e:
+        log(f'round {round_no}: 求解异常 {type(e).__name__}: {e}')
+        refresh_challenge(page, round_no)
+        return False
+
+    points = result.get('points') or []
+    log(f'round {round_no}: type={result.get("type")} word={result.get("word")} '
+        f'points={[(int(p[0]), int(p[1])) for p in points]}')
+
+    if not points:
+        refresh_challenge(page, round_no)
+        return False
+
+    # 图像坐标 -> 页面坐标（背景图可能被缩放）
     img = Image.open(io.BytesIO(main_bytes))
-    boxes = det.detection(main_bytes)
-    log(f'round {round_no}: 检出 {len(boxes)} 个候选块')
-    if not boxes:
-        page.locator('.geetest_refresh').click()
-        page.wait_for_timeout(2500)
-        return False
-
-    # 每个块识别字符（加白边提高小图识别率）
-    found = []
-    for b in boxes:
-        x1, y1, x2, y2 = [int(v) for v in b]
-        crop = img.crop((x1, y1, x2, y2)).convert('RGB')
-        pad = 6
-        canvas = Image.new('RGB', (crop.width + 2 * pad, crop.height + 2 * pad), (255, 255, 255))
-        canvas.paste(crop, (pad, pad))
-        buf = io.BytesIO()
-        canvas.save(buf, format='PNG')
-        ch = ocr.classification(buf.getvalue())
-        found.append((ch, (x1, y1, x2, y2)))
-    log(f'round {round_no}: 块字符 = {[c for c, _ in found]}')
-
-    # 按目标顺序找坐标
-    used = set()
-    clicks = []
-    for t in targets:
-        hit = None
-        for idx, (ch, box) in enumerate(found):
-            if idx not in used and ch == t:
-                hit = idx
-                break
-        if hit is None:
-            log(f'round {round_no}: 目标「{t}」未在主图中匹配到')
-            break
-        used.add(hit)
-        clicks.append(found[hit][1])
-    if len(clicks) != len(targets):
-        page.locator('.geetest_refresh').click()
-        page.wait_for_timeout(2500)
-        return False
-
-    # 图像坐标 -> 页面坐标
     rect = bg.bounding_box()
     sx = rect['width'] / img.width
     sy = rect['height'] / img.height
-    for i, (x1, y1, x2, y2) in enumerate(clicks):
-        cx = rect['x'] + (x1 + x2) / 2 * sx + random.uniform(-3, 3)
-        cy = rect['y'] + (y1 + y2) / 2 * sy + random.uniform(-3, 3)
+    for px, py in points:
+        cx = rect['x'] + px * sx + random.uniform(-3, 3)
+        cy = rect['y'] + py * sy + random.uniform(-3, 3)
         page.mouse.click(cx, cy)
         page.wait_for_timeout(random.randint(350, 650))
-    log(f'round {round_no}: 已按顺序点击 {len(clicks)} 个目标')
+    log(f'round {round_no}: 已按顺序点击 {len(points)} 个目标')
 
     page.wait_for_timeout(800)
     try:
