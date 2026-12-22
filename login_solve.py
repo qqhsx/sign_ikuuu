@@ -50,7 +50,7 @@ def fetch(url):
 def solve_challenge(page, round_no):
     """处理一轮验证码，返回 True 表示已提交（等登录结果），False 表示换题重试"""
     # 等主图出现
-    bg = page.locator('.geetest_bg')
+    bg = page.locator('.geetest_bg').first
     bg.wait_for(state='visible', timeout=10000)
     style = bg.get_attribute('style') or ''
     if 'url(' not in style:
@@ -196,7 +196,41 @@ def run_attempt(attempt_no):
 
             ok = False
             for r in range(1, MAX_ROUNDS + 1):
-                submitted = solve_challenge(page, r)
+                # 等挑战面板出现（分段等待，中途补点按钮）
+                shown = False
+                for probe_i in range(3):
+                    try:
+                        page.locator('.geetest_bg').first.wait_for(
+                            state='visible', timeout=8000)
+                        shown = True
+                        break
+                    except Exception:
+                        cls = page.evaluate(
+                            "() => { const e = document.querySelector('.geetest_captcha');"
+                            " return e ? e.className : '(none)'; }")
+                        log(f'r{r} probe{probe_i}: 面板未出现，容器类: {cls}')
+                        try:
+                            page.screenshot(
+                                path=f'{OUT}/no_panel_a{attempt_no}_r{r}_{probe_i}.png')
+                        except Exception:
+                            pass
+                        try:
+                            page.click('.geetest_btn_click', timeout=3000)
+                        except Exception:
+                            pass
+                if not shown:
+                    log(f'a{attempt_no}: r{r} 面板始终未出现，结束本轮会话')
+                    break
+
+                try:
+                    submitted = solve_challenge(page, r)
+                except Exception as e:
+                    log(f'round {r} 异常: {type(e).__name__}: {e}')
+                    try:
+                        page.screenshot(path=f'{OUT}/err_a{attempt_no}_r{r}.png')
+                    except Exception:
+                        pass
+                    submitted = False
                 if not submitted:
                     continue
                 # 提交后等 3 秒看验证是否通过（通过则浮层收起/出现成功态）
@@ -245,7 +279,11 @@ if __name__ == '__main__':
     results = []
     for i in range(1, n_attempts + 1):
         log(f'===== ATTEMPT {i} =====')
-        cs = run_attempt(i)
+        try:
+            cs = run_attempt(i)
+        except Exception as e:
+            log(f'ATTEMPT {i} 会话异常: {type(e).__name__}: {e}')
+            cs = None
         results.append({'attempt': i, 'success': bool(cs)})
         if cs:
             open(f'{OUT}/success_cookie.txt', 'a').write(cs + '\n')
