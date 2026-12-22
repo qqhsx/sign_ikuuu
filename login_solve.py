@@ -7,6 +7,7 @@ ikuuu 自动登录（GeeTest 点选验证码 + LeapYa/geetest-captcha-solver 求
       成功则点登录 -> 跳转 /user 后导出 Cookie
 word/icon/phrase 三种题型都交给求解库（auto 判型），失败自动刷新换题重试。
 """
+import base64
 import io
 import json
 import os
@@ -37,6 +38,65 @@ solver = geetest_solver.GeetestSolver()
 
 def log(m):
     print(m, flush=True)
+
+
+def extract_ikuuu_cookie(cookie_str):
+    """只保留 ikuuu.top 签到需要的字段，去掉 geetest / ga 等第三方 cookie"""
+    wanted = {'PHPSESSID', 'uid', 'email', 'key', 'ip', 'expire_in', 'session_version'}
+    parts = []
+    for item in cookie_str.split(';'):
+        if '=' in item:
+            k, v = item.split('=', 1)
+            if k.strip() in wanted:
+                parts.append(f'{k.strip()}={v.strip()}')
+    return '; '.join(parts)
+
+
+def update_cookie_secret(cookie_str):
+    """用 GH_PAT 把新 Cookie 写回 IKUUU_COOKIE secret，实现自动续期"""
+    pat = os.environ.get('GH_PAT', '')
+    repo = os.environ.get('GITHUB_REPOSITORY', 'qqhsx/sign_ikuuu')
+    if not pat:
+        log('未配置 GH_PAT，跳过写回 IKUUU_COOKIE secret')
+        return False
+    try:
+        from nacl.public import SealedBox, PublicKey
+        from nacl.encoding import RawEncoder
+        base = f'https://api.github.com/repos/{repo}/actions/secrets'
+        headers = {
+            'Authorization': f'Bearer {pat}',
+            'Accept': 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+        }
+        pk_info = requests.get(base + '/public-key', headers=headers, timeout=20).json()
+        pk = PublicKey(base64.b64decode(pk_info['key']), encoder=RawEncoder())
+        sealed = SealedBox(pk).encrypt(cookie_str.encode())
+        r = requests.put(
+            base + '/IKUUU_COOKIE',
+            headers=headers,
+            json={'encrypted_value': base64.b64encode(sealed).decode(), 'key_id': pk_info['key_id']},
+            timeout=20,
+        )
+        r.raise_for_status()
+        log('已自动写回 IKUUU_COOKIE secret（自动续期成功）')
+        return True
+    except Exception as e:
+        log(f'写回 IKUUU_COOKIE secret 失败: {type(e).__name__}: {e}')
+        return False
+
+
+def checkin_with_cookie(cookie_str):
+    """用刚登录拿到的 Cookie 立即签到并推送结果"""
+    try:
+        import sign_ikuuu
+        msg = sign_ikuuu.checkin_one(cookie_str)
+        log('签到结果: ' + msg)
+        sign_ikuuu.send_wx('[ikuuu] 自动过验证登录签到：\n' + msg)
+        sign_ikuuu.send_sc('✅ [ikuuu] 自动登录签到', msg)
+        return not msg.startswith('❌')
+    except Exception as e:
+        log(f'签到/推送异常: {type(e).__name__}: {e}')
+        return False
 
 
 def fetch(url):
@@ -253,6 +313,10 @@ if __name__ == '__main__':
         results.append({'attempt': i, 'success': bool(cs)})
         if cs:
             open(f'{OUT}/success_cookie.txt', 'a').write(cs + '\n')
+            clean = extract_ikuuu_cookie(cs)
+            log(f'提取签到 Cookie: {len(clean.split(";"))} 个字段')
+            update_cookie_secret(clean)
+            checkin_with_cookie(clean)
             break
     log(f'SUMMARY: {json.dumps(results, ensure_ascii=False)}')
     sys.exit(0 if any(r['success'] for r in results) else 1)
