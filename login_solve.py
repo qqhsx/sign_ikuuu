@@ -74,31 +74,59 @@ def solve_challenge(page, round_no):
         page.locator('.geetest_refresh').click()
         page.wait_for_timeout(2500)
         return False
+
+    def ocr_char(raw):
+        """识别单个目标字图片，透明底先用 png_fix，不行则白底合成+放大再试"""
+        ch = ocr.classification(raw, png_fix=True)
+        if ch:
+            return ch
+        try:
+            im = Image.open(io.BytesIO(raw))
+            if im.mode in ('RGBA', 'LA', 'P'):
+                im = im.convert('RGBA')
+                bg = Image.new('RGB', im.size, (255, 255, 255))
+                bg.paste(im, mask=im.split()[-1])
+                im = bg
+            im = im.resize((im.width * 3, im.height * 3), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format='PNG')
+            ch = ocr.classification(buf.getvalue())
+        except Exception:
+            pass
+        return ch
+
     targets = []
     for i in range(n):
         src = target_imgs.nth(i).get_attribute('src')
-        ch = ocr.classification(fetch(src))
-        targets.append(ch)
+        targets.append(ocr_char(fetch(src)))
     log(f'round {round_no}: 目标字 = {targets}')
+    if any(not t for t in targets):
+        log(f'round {round_no}: 有目标字识别为空，刷新换题')
+        page.locator('.geetest_refresh').click()
+        page.wait_for_timeout(2500)
+        return False
 
     # 主图识别
     main_bytes = fetch(main_url)
     open(f'{OUT}/main_r{round_no}.png', 'wb').write(main_bytes)
     img = Image.open(io.BytesIO(main_bytes))
-    boxes = det.classification(main_bytes)
+    boxes = det.detection(main_bytes)
     log(f'round {round_no}: 检出 {len(boxes)} 个候选块')
     if not boxes:
         page.locator('.geetest_refresh').click()
         page.wait_for_timeout(2500)
         return False
 
-    # 每个块识别字符
+    # 每个块识别字符（加白边提高小图识别率）
     found = []
     for b in boxes:
         x1, y1, x2, y2 = [int(v) for v in b]
-        crop = img.crop((x1, y1, x2, y2))
+        crop = img.crop((x1, y1, x2, y2)).convert('RGB')
+        pad = 6
+        canvas = Image.new('RGB', (crop.width + 2 * pad, crop.height + 2 * pad), (255, 255, 255))
+        canvas.paste(crop, (pad, pad))
         buf = io.BytesIO()
-        crop.save(buf, format='PNG')
+        canvas.save(buf, format='PNG')
         ch = ocr.classification(buf.getvalue())
         found.append((ch, (x1, y1, x2, y2)))
     log(f'round {round_no}: 块字符 = {[c for c, _ in found]}')
