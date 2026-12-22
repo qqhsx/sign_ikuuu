@@ -1,0 +1,37 @@
+name: Login Solve
+
+on:
+  workflow_dispatch:
+
+jobs:
+  solve:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: |
+          pip install playwright ddddocr requests pillow
+          playwright install chromium --with-deps
+
+      - name: Run solver (3 browser sessions)
+        env:
+          IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
+          IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
+          ATTEMPTS: '3'
+        run: python login_solve.py
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: solve-output
+          path: solve_out/
+          if-no-files-found: warn
