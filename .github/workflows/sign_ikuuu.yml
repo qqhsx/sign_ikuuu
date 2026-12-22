@@ -2,12 +2,19 @@ name: Auto Sign-in for BBS
 
 on:
   schedule:
-    - cron: '10 23 * * *'
+    # UTC 23:17 = 北京次日 07:17（错峰避开整点高峰）
+    - cron: '17 23 * * *'
   workflow_dispatch:
+    inputs:
+      force_login:
+        description: '强制走账号过验证登录（忽略现有 Cookie）'
+        type: boolean
+        default: false
 
 jobs:
   sign_in_job:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     steps:
       - name: Checkout Repository
@@ -18,10 +25,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
+      - name: Install base deps
         run: pip install requests
 
-      - name: Run sign-in script
+      - name: 尝试 Cookie 直连签到
+        id: cookie_sign
+        continue-on-error: true
         env:
           IKUUU_COOKIE: ${{ secrets.IKUUU_COOKIE }}
           WX_CORPID: ${{ secrets.WX_CORPID }}
@@ -30,3 +39,33 @@ jobs:
           SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
           SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
         run: python sign_ikuuu.py
+
+      - name: Cookie 失效 → 准备账号过验证登录环境
+        if: steps.cookie_sign.outcome == 'failure' || inputs.force_login
+        run: |
+          git clone --depth 1 https://github.com/LeapYa/geetest-captcha-solver.git
+          pip install playwright pillow numpy opencv-python onnxruntime scipy pynacl
+          playwright install chromium --with-deps
+
+      - name: 账号过验证登录 → 自动写回 Cookie → 签到
+        if: steps.cookie_sign.outcome == 'failure' || inputs.force_login
+        env:
+          IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
+          IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          WX_CORPID: ${{ secrets.WX_CORPID }}
+          WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
+          WX_AGENTID: ${{ secrets.WX_AGENTID }}
+          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
+          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
+          ATTEMPTS: '3'
+          PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
+        run: python login_solve.py
+
+      - name: Upload solve artifacts
+        if: always() && (steps.cookie_sign.outcome == 'failure' || inputs.force_login)
+        uses: actions/upload-artifact@v4
+        with:
+          name: solve-output
+          path: solve_out/
+          if-no-files-found: warn
