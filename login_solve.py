@@ -316,7 +316,11 @@ if __name__ == '__main__':
             clean = extract_ikuuu_cookie(cs)
             log(f'提取签到 Cookie: {len(clean.split(";"))} 个字段')
             update_cookie_secret(clean)
-            checkin_with_cookie(clean)
+            # 提前宽松续期场景：当天已签到，只写回新 Cookie，不重复签到推送
+            if os.environ.get('RENEW_ONLY') != '1':
+                checkin_with_cookie(clean)
+            else:
+                log('RENEW_ONLY=1，跳过重复签到推送')
             break
     log(f'SUMMARY: {json.dumps(results, ensure_ascii=False)}')
     sys.exit(0 if any(r['success'] for r in results) else 1)
