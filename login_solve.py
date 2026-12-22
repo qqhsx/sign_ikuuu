@@ -234,3 +234,4 @@ if __name__ == '__main__':
             open(f'{OUT}/success_cookie.txt', 'a').write(cs + '\n')
             break
     log(f'SUMMARY: {json.dumps(results, ensure_ascii=False)}')
+    sys.exit(0 if any(r['success'] for r in results) else 1)
