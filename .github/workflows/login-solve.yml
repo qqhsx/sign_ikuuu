@@ -11,22 +11,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v3
 
+      - name: Clone geetest-captcha-solver
+        run: git clone --depth 1 https://github.com/LeapYa/geetest-captcha-solver.git
+
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
           python-version: '3.11'
 
       - name: Install deps
-        run: |
-          pip install playwright requests pillow \
-            "git+https://github.com/LeapYa/geetest-captcha-solver.git"
-          playwright install chromium --with-deps
+        run: pip install playwright requests pillow numpy opencv-python onnxruntime scipy
 
       - name: Run solver (3 browser sessions)
         env:
           IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
           IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
           ATTEMPTS: '3'
+          PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
         run: python login_solve.py
 
       - name: Upload artifacts
