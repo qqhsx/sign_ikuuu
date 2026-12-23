@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       force_login:
-        description: '强制走账号过验证登录（忽略现有 Cookie）'
+        description: '强制走 Telegram 一键登录（忽略现有 Cookie）'
         type: boolean
         default: false
 
 jobs:
   sign_in_job:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
 
     steps:
       - name: Checkout Repository
@@ -26,14 +26,13 @@ jobs:
           python-version: '3.11'
 
       - name: Install base deps
-        run: pip install requests
+        run: pip install requests pynacl
 
       # ── 1. 检查当前 Cookie 剩余有效期（决定是否需要提前宽松续期）──
       - name: 检查 Cookie 剩余有效期
         id: cookie_ttl
         env:
           IKUUU_COOKIE: ${{ secrets.IKUUU_COOKIE }}
-          # Cookie 有效期约 32h；剩余 < 20h 即提前约一天宽松续期，不等到失效当天
           RENEW_THRESHOLD_HOURS: '20'
         run: python cookie_ttl_check.py
 
@@ -50,76 +49,34 @@ jobs:
           SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
         run: python sign_ikuuu.py
 
-      # ── 3. 仅在需要登录（提前续期 / 失效兜底）时准备环境 ──
-      - name: 准备账号过验证登录环境
+      # ── 3. Telegram 一键登录续期 ──
+      #        Server酱推送 6 位数字 → 转发给 @iKuuuu_VPN_bot → 自动兑换 Cookie 并写回 secret
+      #        完全不碰极验；Cookie 仍有效时只写回、不重复签到（RENEW_ONLY=1）
+      - name: Telegram 一键登录 → 写回 Cookie →（必要时）签到
+        id: tg_renew
         if: >-
           steps.cookie_ttl.outputs.need_renew == 'true'
           || steps.cookie_sign.outcome == 'failure'
           || inputs.force_login
-        run: |
-          git clone --depth 1 https://github.com/LeapYa/geetest-captcha-solver.git
-          pip install playwright pillow numpy opencv-python onnxruntime scipy pynacl
-          playwright install chromium --with-deps
-
-      # ── 4a. 提前宽松续期：Cookie 仍有效但临近到期，低频单次、失败零代价 ──
-      #        continue-on-error: 验证码没过也不标红、不影响当天签到、不密集重试
-      #        RENEW_ONLY=1: 当天已签到，只写回新 Cookie，不重复推送
-      - name: 提前宽松续期（Cookie 临近到期，仅写回新 Cookie）
-        id: proactive_renew
-        if: >-
-          steps.cookie_sign.outcome == 'success'
-          && steps.cookie_ttl.outputs.need_renew == 'true'
-          && !inputs.force_login
-        continue-on-error: true
         env:
-          IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
-          IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
           GH_PAT: ${{ secrets.GH_PAT }}
+          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
+          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
           WX_CORPID: ${{ secrets.WX_CORPID }}
           WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
-          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
-          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
-          ATTEMPTS: '2'
-          RENEW_ONLY: '1'
-          PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
-        run: python login_solve.py
+          TG_WAIT_MINUTES: '10'
+          RENEW_ONLY: ${{ steps.cookie_sign.outcome == 'success' && !inputs.force_login && '1' || '0' }}
+        run: python tg_login.py
 
-      # ── 4b. 失效兜底：Cookie 真的失效才强制登录并签到（最后防线）──
-      - name: Cookie 失效兜底登录 → 自动写回 Cookie → 签到
-        id: fallback_login
-        if: steps.cookie_sign.outcome == 'failure' || inputs.force_login
-        env:
-          IKUUU_EMAIL: ${{ secrets.IKUUU_EMAIL }}
-          IKUUU_PASSWORD: ${{ secrets.IKUUU_PASSWORD }}
-          GH_PAT: ${{ secrets.GH_PAT }}
-          WX_CORPID: ${{ secrets.WX_CORPID }}
-          WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
-          WX_AGENTID: ${{ secrets.WX_AGENTID }}
-          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
-          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
-          ATTEMPTS: '3'
-          PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
-        run: python login_solve.py
-
-      # ── 4c. 提前续期失败提醒：4a 静默失败且 4b 未成功兜底时推送，避免拖到 Cookie 过期 ──
-      - name: 提前续期失败提醒
-        if: >-
-          steps.proactive_renew.outcome == 'failure'
-          && steps.fallback_login.outcome != 'success'
+      # ── 4. Telegram 登录未完成提醒：10 分钟内未转发数字或确认失败时推送 ──
+      - name: Telegram 登录未完成提醒
+        if: steps.tg_renew.outcome == 'failure'
         env:
           SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
           REMAINING_HOURS: ${{ steps.cookie_ttl.outputs.remaining_hours }}
         run: |
           if [ -z "$SC_SENDKEY" ]; then echo "未配置 SC_SENDKEY，跳过提醒"; exit 0; fi
           curl -sS -m 15 "https://sctapi.ftqq.com/${SC_SENDKEY}.send" \
-            --data-urlencode "title=⚠️ [ikuuu] 提前续期失败，请留意 Cookie" \
-            --data-urlencode "desp=账号过验证登录未通过，未写回新 Cookie（当前剩余 ${REMAINING_HOURS} 小时）。若 Cookie 失效请手动登录 ikuuu 并更新 IKUUU_COOKIE secret。"
-
-      - name: Upload solve artifacts
-        if: always() && (steps.cookie_sign.outcome == 'failure' || inputs.force_login || steps.cookie_ttl.outputs.need_renew == 'true')
-        uses: actions/upload-artifact@v4
-        with:
-          name: solve-output
-          path: solve_out/
-          if-no-files-found: warn
+            --data-urlencode "title=⚠️ [ikuuu] Telegram 登录续期未完成" \
+            --data-urlencode "desp=10 分钟内未收到 @iKuuuu_VPN_bot 确认，未写回新 Cookie（当前剩余 ${REMAINING_HOURS} 小时）。可手动触发 tg_renew 工作流重新获取数字。"
