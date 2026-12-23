@@ -2,8 +2,9 @@
 """一次性生成 Telegram userbot 的 StringSession，并写回仓库 Secrets
 
 分两步运行（通过 .github/workflows/tg_session.yml 手动触发）：
-  TG_MODE=send_code：发送登录验证码，输出 phone_code_hash
-  TG_MODE=sign_in  ：用验证码（及可选两步验证密码）登录，保存 StringSession
+  TG_MODE=send_code：发送登录验证码，输出 phone_code_hash，并保存本次 auth key
+                     到 TG_SESSION（第二步必须复用同一 auth key，否则 hash 失效）
+  TG_MODE=sign_in  ：用验证码（及可选两步验证密码）登录，保存已授权 StringSession
                      并自动写回 TG_API_ID / TG_API_HASH / TG_SESSION
 """
 import asyncio
@@ -30,19 +31,20 @@ def output(name, value):
     print(f'{name}={value}', flush=True)
 
 
-async def run(mode, phone, api_id, api_hash, code, pch, password):
+async def run(mode, phone, api_id, api_hash, code, pch, password, init_session):
     client = TelegramClient(
-        StringSession(), int(api_id), api_hash,
+        StringSession(init_session), int(api_id), api_hash,
         connection_retries=2, timeout=20,
     )
     await client.connect()
 
     if mode == 'send_code':
         sent = await client.send_code_request(phone)
+        # phone_code_hash 与当前 auth key 绑定，必须把本次 session 保存下来供第二步复用
+        auth_session = client.session.save()
         output('phone_code_hash', sent.phone_code_hash)
-        print('验证码已发送到 Telegram，请把收到的验证码填入第二次运行。', flush=True)
         await client.disconnect()
-        return None
+        return None, auth_session
 
     if mode != 'sign_in':
         raise RuntimeError(f'未知 TG_MODE: {mode}')
@@ -61,7 +63,7 @@ async def run(mode, phone, api_id, api_hash, code, pch, password):
 
     session_str = client.session.save()
     await client.disconnect()
-    return session_str
+    return session_str, None
 
 
 def main():
@@ -72,6 +74,7 @@ def main():
     code = os.environ.get('TG_CODE', '').strip()
     pch = os.environ.get('TG_PHONE_CODE_HASH', '').strip()
     password = os.environ.get('TG_PASSWORD', '').strip()
+    init_session = os.environ.get('TG_SESSION', '').strip()
 
     for v in (phone, api_hash, code, password):
         mask(v)
@@ -79,8 +82,14 @@ def main():
     if not (phone and api_id and api_hash):
         raise RuntimeError('TG_PHONE / TG_API_ID / TG_API_HASH 均不能为空')
 
-    session_str = asyncio.run(run(mode, phone, api_id, api_hash, code, pch, password))
+    session_str, auth_session = asyncio.run(
+        run(mode, phone, api_id, api_hash, code, pch, password, init_session)
+    )
     if mode == 'send_code':
+        mask(auth_session)
+        if not tg_login.update_secret('TG_SESSION', auth_session):
+            raise RuntimeError('保存临时 auth key 失败，请检查 GH_PAT 权限')
+        print('验证码已发送到 Telegram，请把收到的验证码填入第二次运行。', flush=True)
         return
 
     mask(session_str)
