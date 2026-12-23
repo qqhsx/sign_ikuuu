@@ -22,6 +22,11 @@ BASE = 'https://ikuuu.top'
 WANTED = {'PHPSESSID', 'uid', 'email', 'key', 'ip', 'expire_in', 'session_version'}
 WAIT_MINUTES = int(os.environ.get('TG_WAIT_MINUTES', '10'))
 INTERVAL = 3
+UA = (
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/131.0.0.0 Safari/537.36'
+)
 
 
 def log(msg):
@@ -163,6 +168,11 @@ def checkin(cookie_str):
 
 def main():
     session = requests.Session()
+    session.headers.update({
+        'User-Agent': UA,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    })
     tok = os.environ.get('TG_TOKEN', '').strip()
     num = os.environ.get('TG_NUMBER', '').strip()
 
