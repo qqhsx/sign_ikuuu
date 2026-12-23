@@ -1,0 +1,65 @@
+name: iKuuu Telegram Session 初始化（一次性）
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '第一步选 send_code，第二步选 sign_in'
+        required: true
+        type: choice
+        options:
+          - send_code
+          - sign_in
+      phone:
+        description: '绑定 ikuuu 的 Telegram 手机号（含国家码，如 +8613...）'
+        required: true
+        type: string
+      api_id:
+        description: 'my.telegram.org 申请到的 api_id'
+        required: true
+        type: string
+      api_hash:
+        description: 'my.telegram.org 申请到的 api_hash'
+        required: true
+        type: string
+      code:
+        description: '第二步填写：Telegram 发来的 5 位登录验证码'
+        required: false
+        type: string
+      phone_code_hash:
+        description: '第二步填写：第一步输出的 phone_code_hash'
+        required: false
+        type: string
+      password:
+        description: '第二步可选：两步验证密码（未开启则留空）'
+        required: false
+        type: string
+
+jobs:
+  init_session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: pip install requests pynacl telethon
+
+      - name: Generate session and save secrets
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          TG_MODE: ${{ inputs.mode }}
+          TG_PHONE: ${{ inputs.phone }}
+          TG_API_ID: ${{ inputs.api_id }}
+          TG_API_HASH: ${{ inputs.api_hash }}
+          TG_CODE: ${{ inputs.code }}
+          TG_PHONE_CODE_HASH: ${{ inputs.phone_code_hash }}
+          TG_PASSWORD: ${{ inputs.password }}
+        run: python tg_session.py
