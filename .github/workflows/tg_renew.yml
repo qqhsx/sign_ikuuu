@@ -37,8 +37,6 @@ jobs:
       - name: Telegram 一键登录 → 写回 Cookie → 签到
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
-          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
-          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
           WX_CORPID: ${{ secrets.WX_CORPID }}
           WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
