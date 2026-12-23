@@ -32,7 +32,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install deps
-        run: pip install requests pynacl
+        run: pip install requests pynacl telethon
 
       - name: Telegram 一键登录 → 写回 Cookie → 签到
         env:
@@ -40,6 +40,9 @@ jobs:
           WX_CORPID: ${{ secrets.WX_CORPID }}
           WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
           TG_TOKEN: ${{ inputs.tg_token }}
           TG_NUMBER: ${{ inputs.tg_number }}
           TG_WAIT_MINUTES: '10'
