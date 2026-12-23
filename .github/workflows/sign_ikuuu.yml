@@ -48,8 +48,9 @@ jobs:
         run: python sign_ikuuu.py
 
       # ── 3. Telegram 一键登录续期 ──
-      #        Server酱推送 6 位数字 → 转发给 @iKuuuu_VPN_bot → 自动兑换 Cookie 并写回 secret
-      #        完全不碰极验；Cookie 仍有效时只写回、不重复签到（RENEW_ONLY=1）
+      #        配置了 TG_SESSION 时由 userbot 自动把 6 位数字发给 @iKuuuu_VPN_bot；
+      #        否则降级为企业微信推送数字由用户转发。完全不碰极验；
+      #        Cookie 仍有效时只写回、不重复签到（RENEW_ONLY=1）
       - name: Telegram 一键登录 → 写回 Cookie →（必要时）签到
         id: tg_renew
         if: >-
@@ -61,9 +62,12 @@ jobs:
           WX_CORPID: ${{ secrets.WX_CORPID }}
           WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
           TG_WAIT_MINUTES: '10'
           RENEW_ONLY: ${{ steps.cookie_sign.outcome == 'success' && !inputs.force_login && '1' || '0' }}
-        run: python tg_login.py
+        run: pip install -q telethon && python tg_login.py
 
       # ── 4. Telegram 登录未完成提醒：10 分钟内未转发数字或确认失败时推送 ──
       - name: Telegram 登录未完成提醒
