@@ -45,8 +45,6 @@ jobs:
           WX_CORPID: ${{ secrets.WX_CORPID }}
           WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
-          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
-          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
         run: python sign_ikuuu.py
 
       # ── 3. Telegram 一键登录续期 ──
@@ -60,8 +58,6 @@ jobs:
           || inputs.force_login
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
-          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
-          SC_PUSH_LEVEL: ${{ secrets.SC_PUSH_LEVEL }}
           WX_CORPID: ${{ secrets.WX_CORPID }}
           WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
           WX_AGENTID: ${{ secrets.WX_AGENTID }}
@@ -73,10 +69,9 @@ jobs:
       - name: Telegram 登录未完成提醒
         if: steps.tg_renew.outcome == 'failure'
         env:
-          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
+          WX_CORPID: ${{ secrets.WX_CORPID }}
+          WX_CORPSECRET: ${{ secrets.WX_CORPSECRET }}
+          WX_AGENTID: ${{ secrets.WX_AGENTID }}
           REMAINING_HOURS: ${{ steps.cookie_ttl.outputs.remaining_hours }}
         run: |
-          if [ -z "$SC_SENDKEY" ]; then echo "未配置 SC_SENDKEY，跳过提醒"; exit 0; fi
-          curl -sS -m 15 "https://sctapi.ftqq.com/${SC_SENDKEY}.send" \
-            --data-urlencode "title=⚠️ [ikuuu] Telegram 登录续期未完成" \
-            --data-urlencode "desp=10 分钟内未收到 @iKuuuu_VPN_bot 确认，未写回新 Cookie（当前剩余 ${REMAINING_HOURS} 小时）。可手动触发 tg_renew 工作流重新获取数字。"
+          python -c "import sign_ikuuu; sign_ikuuu.send_wx('⚠️ [ikuuu] Telegram 登录续期未完成：10 分钟内未收到 @iKuuuu_VPN_bot 确认，未写回新 Cookie（当前剩余 $REMAINING_HOURS 小时）。可手动触发 tg_renew 工作流重新获取数字。')"
