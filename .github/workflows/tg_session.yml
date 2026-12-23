@@ -62,4 +62,5 @@ jobs:
           TG_CODE: ${{ inputs.code }}
           TG_PHONE_CODE_HASH: ${{ inputs.phone_code_hash }}
           TG_PASSWORD: ${{ inputs.password }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
         run: python tg_session.py
