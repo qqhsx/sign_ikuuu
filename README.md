@@ -84,6 +84,7 @@ Actions → 首次 Fork 点击 Enable workflows → 选择 **Auto Sign-in for BB
 - **提示「数字无效」**：数字过期或发错了组。请只发企业微信最新推送的那 6 位数字，并及时发送；过期后重新触发工作流获取新数字。
 - **收到「Telegram 登录续期未完成」**：10 分钟内未收到 bot 确认，Cookie 未更新；手动触发 `tg_renew` 重新获取数字即可。
 - **userbot 自动发送失败**：会看到「Telegram 自动发送失败」并自动降级为企业微信推送数字；若频繁出现，重新跑一次 `tg_session.yml` 刷新 `TG_SESSION`。
+- **my.telegram.org 提示 Too many attempts**：多为出口 IP 限流，与账号无关；此时无需自建应用，仓库已预置可用的 `TG_API_ID` / `TG_API_HASH`，直接跑 `tg_session.yml` 即可（两步需复用同一次 auth key，脚本已自动处理）。
 
 ## 推送与退出码
 
