@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""iKuuu Telegram 一键登录（半自动，纯 HTTP，不碰极验）
+"""iKuuu Telegram 一键登录（全自动 / 企微降级，纯 HTTP + Telethon，不碰极验）
 
 流程：
 1) GET /auth/login，从 base64 编码的 originBody 中提取 token 与 6 位 number
-2) 企业微信把 6 位数字推送给用户，用户转发给 @iKuuuu_VPN_bot
+2) 若配置了 TG_API_ID / TG_API_HASH / TG_SESSION，用 Telethon userbot 自动把
+   6 位数字发给 @iKuuuu_VPN_bot；否则企业微信推送数字由用户手动转发
 3) 轮询 /auth/qrcode_check 直到 ret > 0（-1 表示数字过期）
 4) POST /auth/qrcode_login 取得 Set-Cookie，整理成 IKUUU_COOKIE
 5) 用 GH_PAT 写回 IKUUU_COOKIE secret
@@ -62,6 +63,32 @@ def wx_push(content):
         return r.get('errcode') == 0
     except Exception as e:
         log(f'企业微信推送异常: {type(e).__name__}: {e}')
+        return False
+
+
+def tg_send_code(num):
+    """用 Telethon 用户账号自动把 6 位数字发给 @iKuuuu_VPN_bot
+
+    未配置凭据或发送失败时返回 False，由调用方降级到企业微信手动推送。
+    """
+    api_id = os.environ.get('TG_API_ID', '').strip()
+    api_hash = os.environ.get('TG_API_HASH', '').strip()
+    session_str = os.environ.get('TG_SESSION', '').strip()
+    if not (api_id and api_hash and session_str):
+        log('未配置 TG_API_ID/TG_API_HASH/TG_SESSION，使用企业微信手动推送')
+        return False
+    try:
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+        with TelegramClient(
+            StringSession(session_str), int(api_id), api_hash,
+            connection_retries=2, timeout=20,
+        ) as client:
+            client.send_message('@iKuuuu_VPN_bot', num)
+        log('已通过 Telegram userbot 自动把登录码发给 @iKuuuu_VPN_bot')
+        return True
+    except Exception as e:
+        log(f'Telegram 自动发送失败: {type(e).__name__}: {e}')
         return False
 
 
@@ -139,8 +166,8 @@ def log_cookie_ttl(cookie_str):
         log(f'Cookie expire_in={exp}，剩余约 {(exp - time.time()) / 3600:.2f} 小时')
 
 
-def update_cookie_secret(cookie_str):
-    """用 GH_PAT 把新 Cookie 写回 IKUUU_COOKIE secret"""
+def update_secret(name, value):
+    """用 GH_PAT 把指定值写回仓库 Actions secret"""
     pat = os.environ.get('GH_PAT', '')
     repo = os.environ.get('GITHUB_REPOSITORY', 'qqhsx/sign_ikuuu')
     if not pat:
@@ -157,19 +184,24 @@ def update_cookie_secret(cookie_str):
         }
         pk_info = requests.get(base + '/public-key', headers=headers, timeout=20).json()
         pk = PublicKey(base64.b64decode(pk_info['key']), encoder=RawEncoder())
-        sealed = SealedBox(pk).encrypt(cookie_str.encode())
+        sealed = SealedBox(pk).encrypt(value.encode())
         r = requests.put(
-            base + '/IKUUU_COOKIE',
+            base + '/' + name,
             headers=headers,
             json={'encrypted_value': base64.b64encode(sealed).decode(), 'key_id': pk_info['key_id']},
             timeout=20,
         )
         r.raise_for_status()
-        log('已写回 IKUUU_COOKIE secret')
+        log(f'已写回 {name} secret')
         return True
     except Exception as e:
-        log(f'写回 secret 失败: {type(e).__name__}: {e}')
+        log(f'写回 {name} secret 失败: {type(e).__name__}: {e}')
         return False
+
+
+def update_cookie_secret(cookie_str):
+    """用 GH_PAT 把新 Cookie 写回 IKUUU_COOKIE secret"""
+    return update_secret('IKUUU_COOKIE', cookie_str)
 
 
 def checkin(cookie_str):
@@ -202,14 +234,17 @@ def main():
     else:
         tok, num = fetch_code(session)
         log(f'已生成 Telegram 登录码: {num}')
-        ok = wx_push(
-            f'[ikuuu] 请在 Telegram 给 @iKuuuu_VPN_bot 发送这 6 位数字：\n\n'
-            f'{num}\n\n'
-            f'数字有效期很短，请尽快发送（不要发到群里）。\n'
-            f'发完后会自动完成登录、写回 Cookie 并签到。'
-        )
-        if not ok:
-            log('警告：企业微信推送失败，仍继续等待确认')
+        if tg_send_code(num):
+            log('自动发送成功，等待 @iKuuuu_VPN_bot 确认')
+        else:
+            ok = wx_push(
+                f'[ikuuu] 请在 Telegram 给 @iKuuuu_VPN_bot 发送这 6 位数字：\n\n'
+                f'{num}\n\n'
+                f'数字有效期很短，请尽快发送（不要发到群里）。\n'
+                f'发完后会自动完成登录、写回 Cookie 并签到。'
+            )
+            if not ok:
+                log('警告：企业微信推送失败，仍继续等待确认')
 
     cookie = poll_and_login(session, tok, num)
     log('取得新 Cookie，长度=' + str(len(cookie)))
