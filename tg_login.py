@@ -3,7 +3,7 @@
 
 流程：
 1) GET /auth/login，从 base64 编码的 originBody 中提取 token 与 6 位 number
-2) Server酱把 6 位数字推送给用户，用户转发给 @iKuuuu_VPN_bot
+2) 企业微信把 6 位数字推送给用户，用户转发给 @iKuuuu_VPN_bot
 3) 轮询 /auth/qrcode_check 直到 ret > 0（-1 表示数字过期）
 4) POST /auth/qrcode_login 取得 Set-Cookie，整理成 IKUUU_COOKIE
 5) 用 GH_PAT 写回 IKUUU_COOKIE secret
@@ -33,20 +33,35 @@ def log(msg):
     print(msg, flush=True)
 
 
-def sc_push(title, desp):
-    key = os.environ.get('SC_SENDKEY', '')
-    if not key:
-        log('未配置 SC_SENDKEY，跳过推送')
+def wx_push(content):
+    """企业微信应用消息推送（不占用 Server酱每日额度）"""
+    corpid = os.environ.get('WX_CORPID', '')
+    corpsecret = os.environ.get('WX_CORPSECRET', '')
+    agentid = os.environ.get('WX_AGENTID', '')
+    if not (corpid and corpsecret and agentid):
+        log('未配置企业微信 WX_CORPID/WX_CORPSECRET/WX_AGENTID，跳过推送')
         return False
     try:
+        token = requests.get(
+            'https://qyapi.weixin.qq.com/cgi-bin/gettoken',
+            params={'corpid': corpid, 'corpsecret': corpsecret}, timeout=15,
+        ).json().get('access_token')
+        if not token:
+            raise RuntimeError('未取得 access_token')
         r = requests.post(
-            f'https://sctapi.ftqq.com/{key}.send',
-            data={'title': title, 'desp': desp}, timeout=15,
-        )
-        log(f'Server酱推送: {r.status_code} {r.text[:160]}')
-        return r.ok
+            f'https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token={token}',
+            json={
+                'touser': '@all',
+                'msgtype': 'text',
+                'agentid': agentid,
+                'text': {'content': content},
+            },
+            timeout=15,
+        ).json()
+        log(f'企业微信推送: errcode={r.get("errcode")} errmsg={r.get("errmsg")}')
+        return r.get('errcode') == 0
     except Exception as e:
-        log(f'Server酱推送异常: {type(e).__name__}: {e}')
+        log(f'企业微信推送异常: {type(e).__name__}: {e}')
         return False
 
 
@@ -90,7 +105,7 @@ def poll_and_login(session, tok, num):
             if ret is not None and ret > 0:
                 r2 = session.post(
                     BASE + '/auth/qrcode_login',
-                    data={'token': tok, 'number': num},
+                    data={'token': tok, 'number': num, 'remember': '1'},
                     headers={'X-Requested-With': 'XMLHttpRequest'},
                     timeout=20,
                 )
@@ -115,6 +130,13 @@ def extract_cookie(resp):
         if k in WANTED:
             parts.append(f'{k}={v}')
     return '; '.join(parts)
+
+
+def log_cookie_ttl(cookie_str):
+    m = re.search(r'(?:^|;\s*)expire_in=(\d+)', cookie_str)
+    if m:
+        exp = int(m.group(1))
+        log(f'Cookie expire_in={exp}，剩余约 {(exp - time.time()) / 3600:.2f} 小时')
 
 
 def update_cookie_secret(cookie_str):
@@ -159,7 +181,6 @@ def checkin(cookie_str):
         msg = sign_ikuuu.checkin_one(cookie_str)
         log('签到结果: ' + msg)
         sign_ikuuu.send_wx('[ikuuu] Telegram 登录续期签到：\n' + msg)
-        sign_ikuuu.send_sc('✅ [ikuuu] Telegram 登录续期', msg)
         return not msg.startswith('❌')
     except Exception as e:
         log(f'签到/推送异常: {type(e).__name__}: {e}')
@@ -181,18 +202,18 @@ def main():
     else:
         tok, num = fetch_code(session)
         log(f'已生成 Telegram 登录码: {num}')
-        ok = sc_push(
-            '🔑 [ikuuu] 请给 @iKuuuu_VPN_bot 发数字',
-            f'在 Telegram 给 **@iKuuuu_VPN_bot** 发送这 6 位数字：\n\n'
-            f'# {num}\n\n'
+        ok = wx_push(
+            f'[ikuuu] 请在 Telegram 给 @iKuuuu_VPN_bot 发送这 6 位数字：\n\n'
+            f'{num}\n\n'
             f'数字有效期很短，请尽快发送（不要发到群里）。\n'
-            f'发完后我这边会自动完成登录、写回 Cookie 并签到。',
+            f'发完后会自动完成登录、写回 Cookie 并签到。'
         )
         if not ok:
-            log('警告：推送失败，仍继续等待确认')
+            log('警告：企业微信推送失败，仍继续等待确认')
 
     cookie = poll_and_login(session, tok, num)
     log('取得新 Cookie，长度=' + str(len(cookie)))
+    log_cookie_ttl(cookie)
     if not update_cookie_secret(cookie):
         raise RuntimeError('写回 secret 失败')
     checkin(cookie)
