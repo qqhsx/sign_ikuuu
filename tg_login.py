@@ -12,6 +12,7 @@
 
 联调/救急：设置 TG_TOKEN 与 TG_NUMBER 可跳过 1~2 步，直接轮询指定登录码。
 """
+import asyncio
 import base64
 import os
 import re
@@ -77,14 +78,17 @@ def tg_send_code(num):
     if not (api_id and api_hash and session_str):
         log('未配置 TG_API_ID/TG_API_HASH/TG_SESSION，使用企业微信手动推送')
         return False
-    try:
+    async def _send():
         from telethon import TelegramClient
         from telethon.sessions import StringSession
-        with TelegramClient(
+        async with TelegramClient(
             StringSession(session_str), int(api_id), api_hash,
             connection_retries=2, timeout=20,
         ) as client:
-            client.send_message('@iKuuuu_VPN_bot', num)
+            await client.send_message('@iKuuuu_VPN_bot', num)
+
+    try:
+        asyncio.run(_send())
         log('已通过 Telegram userbot 自动把登录码发给 @iKuuuu_VPN_bot')
         return True
     except Exception as e:
