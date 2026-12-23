@@ -102,6 +102,18 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/geetest-captcha-solver
         run: python login_solve.py
 
+      # ── 4c. 提前续期失败提醒：4a 静默失败且 4b 未成功兜底时推送，避免拖到 Cookie 过期 ──
+      - name: 提前续期失败提醒
+        if: >-
+          steps.proactive_renew.outcome == 'failure'
+          && steps.fallback_login.outcome != 'success'
+        env:
+          SC_SENDKEY: ${{ secrets.SC_SENDKEY }}
+          REMAINING_HOURS: ${{ steps.cookie_ttl.outputs.remaining_hours }}
+        run: |
+          if [ -z "$SC_SENDKEY" ]; then echo "未配置 SC_SENDKEY，跳过提醒"; exit 0; fi
+          curl -sS -m 15 "https://sctapi.ftqq.com/${SC_SENDKEY}.send"             --data-urlencode "title=⚠️ [ikuuu] 提前续期失败，请留意 Cookie"             --data-urlencode "desp=账号过验证登录未通过，未写回新 Cookie（当前剩余 ${REMAINING_HOURS} 小时）。若 Cookie 失效请手动登录 ikuuu 并更新 IKUUU_COOKIE secret。"
+
       - name: Upload solve artifacts
         if: always() && (steps.cookie_sign.outcome == 'failure' || inputs.force_login || steps.cookie_ttl.outputs.need_renew == 'true')
         uses: actions/upload-artifact@v4
