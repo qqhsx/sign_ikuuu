@@ -211,6 +211,10 @@ def run_attempt(attempt_no):
             page.wait_for_timeout(2500)
             page.fill('#email', EMAIL)
             page.fill('#password', PWD)
+            try:
+                page.check('#remember-me', timeout=2000)
+            except Exception:
+                pass
 
             try:
                 page.click('.geetest_btn_click', timeout=5000)
@@ -227,6 +231,10 @@ def run_attempt(attempt_no):
                         page.wait_for_timeout(2000)
                         page.fill('#email', EMAIL)
                         page.fill('#password', PWD)
+                        try:
+                            page.check('#remember-me', timeout=2000)
+                        except Exception:
+                            pass
                     except Exception as e:
                         log(f'r{r} 重载页面失败: {e}')
                         continue
