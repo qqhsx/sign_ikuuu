@@ -4,6 +4,16 @@ ikuuu 自动签到，**Cookie 直连签到 + Telegram 一键登录全自动续�
 
 签到接口 `/user/checkin` 本身不需要验证码，只在登录环节有极验点选验证码。由于 GitHub Actions 机房出口 IP 被极验风控标记，账号密码自动登录已难以稳定通过；本项目改用站点自带的 **Telegram 一键登录**（网页弹出 6 位数字 → 发给 `@iKuuuu_VPN_bot`），**完全不碰极验**。配置 `TG_SESSION` 后由 Telethon userbot 自动发数字，全程无人值守；未配置或发送失败时，自动降级为企业微信推送数字由你手动转发（不占用 Server酱免费额度）。
 
+## 前提：Telegram 账号必须先在 ikuuu 绑定
+
+Telegram 一键登录的 6 位数字，必须由**已绑定该 ikuuu 账号的 Telegram 账号**发给 `@iKuuuu_VPN_bot`。bot 靠发消息者的 Telegram 用户 ID 识别是哪个 ikuuu 账号，没绑定或绑错号会导致登录失败（一直等不到确认或提示数字无效）。配置前先确认：
+
+1. 浏览器登录 ikuuu，打开左侧 **我的账号**（`https://ikuuu.top/user/profile`）
+2. 看右侧 **绑定 Telegram 账号** 卡片：显示了具体用户名（如 `@Hsx1985`）就说明已绑定；未绑定或不是你要用的号，点卡片里的 **绑定其他账号**，按提示在 Telegram 里完成绑定
+3. 确认无误后，后续所有与一键登录相关的配置都用这个 Telegram 号：
+   - 手动降级模式：用这个号把企业微信推送的 6 位数字发给 `@iKuuuu_VPN_bot`
+   - 全自动 userbot：`TG_API_ID` / `TG_API_HASH` / `TG_SESSION` 必须用这个号申请、生成（即下文「可选：开启全自动转发」）
+
 ## 工作原理：签到与续期解耦
 
 每天北京时间 **07:17**（UTC 23:17，错峰避开整点）定时运行：
@@ -14,7 +24,7 @@ ikuuu 自动签到，**Cookie 直连签到 + Telegram 一键登录全自动续�
    - 优先用 Telethon userbot（`TG_API_ID` / `TG_API_HASH` / `TG_SESSION`）自动把数字发给 **@iKuuuu_VPN_bot**；未配置或失败时降级为企业微信推送数字由你手动转发；
    - bot 确认后完成登录（数字有效期很短，不要发到群里）；
    - CI 每 3 秒轮询 `/auth/qrcode_check`，确认后 POST `/auth/qrcode_login`（附带 `remember=1`）取得新 Cookie；
-   - 用 `GH_PAT` + PyNaCl `SealedBox` 加密写回 `IKUUU_COOKIE` secret；若当天尚未签到则立即签到并推送。
+   - 用 `GH_PAT` + PyNaCl `SealedBox` 加密写回 `IKUUU_COOKIE` secret，并推送 `[ikuuu] Telegram 登录续期成功`（含新 Cookie 到期时间）；若当天尚未签到则立即签到并推送。
 3. **未完成提醒**：若 10 分钟内未收到确认，推送「Telegram 登录续期未完成」提醒，可手动重新触发获取新数字。
 
 ### 关于 Cookie 有效期
@@ -28,7 +38,7 @@ ikuuu 自动签到，**Cookie 直连签到 + Telegram 一键登录全自动续�
 | 文件 | 作用 |
 |---|---|
 | `sign_ikuuu.py` | Cookie 直连签到 + 企业微信推送 |
-| `tg_login.py` | Telegram 一键登录（生成数字 → userbot 自动发或企微降级 → 轮询确认 → 写回 secret → 可选签到） |
+| `tg_login.py` | Telegram 一键登录（生成数字 → userbot 自动发或企微降级 → 轮询确认 → 写回 secret 并推送续期成功通知 → 可选签到） |
 | `tg_session.py` | 一次性生成 Telegram userbot 的 `StringSession` 并写回 Secrets |
 | `cookie_ttl_check.py` | 检查 Cookie 剩余有效期，输出 `need_renew` |
 | `login_solve.py` | 旧版账号密码过极验登录（已勾选 Remember Me，保留备用，主流程不再调用） |
@@ -60,7 +70,7 @@ Settings → Secrets and variables → Actions → New repository secret：
 PHPSESSID=xxxx; uid=xxxx; email=xxx%40qq.com; key=xxxx; ip=xxxx; expire_in=xxxx; session_version=0
 ```
 
-> 使用自己的 Telegram 账号提前添加并对话 `@iKuuuu_VPN_bot`，确保该 Telegram 账号已绑定你的 ikuuu 账号。
+> 使用自己的 Telegram 账号提前添加并对话 `@iKuuuu_VPN_bot`，并确认该号已在 ikuuu「我的账号 → 绑定 Telegram 账号」中绑定（见上文「前提：Telegram 账号必须先在 ikuuu 绑定」）。
 
 ### 可选：开启全自动转发（Telegram userbot）
 
@@ -69,7 +79,7 @@ PHPSESSID=xxxx; uid=xxxx; email=xxx%40qq.com; key=xxxx; ip=xxxx; expire_in=xxxx;
 3. 再次运行该 workflow，选 `sign_in`，填入同样的手机号/`api_id`/`api_hash`、上一步的 `phone_code_hash` 以及 Telegram 发来的验证码（若开了两步验证再填 `password`）。成功后脚本会自动写回 `TG_API_ID` / `TG_API_HASH` / `TG_SESSION` 三个 secret。
 4. 删除该初始化 workflow 的历史 run 日志以清除输入记录。之后续期时由 CI 自动把 6 位数字发给 bot，无需任何操作；若 Telegram 风控导致 session 失效，会自动降级为企业微信推送数字。
 
-> 注意：bot 通过发消息者的 Telegram 用户 ID 识别 ikuuu 账号，因此必须使用已绑定 ikuuu 的那个 Telegram 号；`TG_SESSION` 等同该账号的访问凭据，请妥善保管。
+> 注意：bot 通过发消息者的 Telegram 用户 ID 识别 ikuuu 账号，因此必须使用已绑定 ikuuu 的那个 Telegram 号；`TG_SESSION` 等同该账号的访问凭据，请妥善保管。如收不到确认，先回 ikuuu「我的账号」核对绑定的是否就是这个 TG 号。
 
 ### 第三步：启用并测试
 
@@ -90,3 +100,4 @@ Actions → 首次 Fork 点击 Enable workflows → 选择 **Auto Sign-in for BB
 
 - 签到失败时脚本以非零退出码结束，Actions 运行显示红色 X，便于观察。
 - Telegram 续期失败会标红并额外推送提醒，不会静默掩盖 Cookie 过期。
+- 续期成功时无论后面是否补签到，都会推送一条 `[ikuuu] Telegram 登录续期成功`：新 Cookie 已写回 secret、剩余小时数与到期时间（北京时间），以及本次是否跳过重复签到，方便确认续期确实发生。
