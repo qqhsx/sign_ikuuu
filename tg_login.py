@@ -7,8 +7,8 @@
    6 位数字发给 @iKuuuu_VPN_bot；否则企业微信推送数字由用户手动转发
 3) 轮询 /auth/qrcode_check 直到 ret > 0（-1 表示数字过期）
 4) POST /auth/qrcode_login 取得 Set-Cookie，整理成 IKUUU_COOKIE
-5) 用 GH_PAT 写回 IKUUU_COOKIE secret
-6) 默认立即签到并推送；RENEW_ONLY=1 时只写回 Cookie 不重复签到
+5) 用 GH_PAT 写回 IKUUU_COOKIE secret，并推送「续期成功」通知
+6) 默认立即签到并推送；RENEW_ONLY=1 时只写回 Cookie 不重复签到（仍推送续期成功）
 
 联调/救急：设置 TG_TOKEN 与 TG_NUMBER 可跳过 1~2 步，直接轮询指定登录码。
 """
@@ -163,10 +163,14 @@ def extract_cookie(resp):
     return '; '.join(parts)
 
 
-def log_cookie_ttl(cookie_str):
+def cookie_expire_ts(cookie_str):
     m = re.search(r'(?:^|;\s*)expire_in=(\d+)', cookie_str)
-    if m:
-        exp = int(m.group(1))
+    return int(m.group(1)) if m else None
+
+
+def log_cookie_ttl(cookie_str):
+    exp = cookie_expire_ts(cookie_str)
+    if exp is not None:
         log(f'Cookie expire_in={exp}，剩余约 {(exp - time.time()) / 3600:.2f} 小时')
 
 
@@ -255,6 +259,21 @@ def main():
     log_cookie_ttl(cookie)
     if not update_cookie_secret(cookie):
         raise RuntimeError('写回 secret 失败')
+    # 续期成功通知：无论后面是否补签到都推送，避免「没收到消息」被误判为没续期
+    try:
+        exp = cookie_expire_ts(cookie)
+        ttl_txt = ''
+        if exp is not None:
+            hours = (exp - time.time()) / 3600
+            exp_txt = time.strftime('%m-%d %H:%M', time.gmtime(exp + 8 * 3600))
+            ttl_txt = f'\n新 Cookie 剩余约 {hours:.1f} 小时（至 {exp_txt} 北京时间）'
+        if os.environ.get('RENEW_ONLY') == '1':
+            tail = '今日签到已在直连步骤完成，本次不重复签到。'
+        else:
+            tail = '接下来用新 Cookie 补签到，结果另发。'
+        wx_push(f'[ikuuu] Telegram 登录续期成功：新 Cookie 已写回 secret{ttl_txt}\n{tail}')
+    except Exception as e:
+        log(f'续期成功推送异常: {type(e).__name__}: {e}')
     checkin(cookie)
 
 
